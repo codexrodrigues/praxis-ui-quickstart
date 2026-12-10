@@ -32,11 +32,8 @@ import { provideAnimations } from '@angular/platform-browser/animations';
 import { provideRouter } from '@angular/router';
 import { catchError, of, throwError } from 'rxjs';
 import {
-  providePraxisAnalyticsPresentationMetadata,
   providePraxisCharts,
   providePraxisChartsI18n,
-  providePraxisChartsMetadata,
-  providePraxisMicroVisualizationMetadata,
 } from '@praxisui/charts';
 import {
   API_CONFIG_STORAGE_OPTIONS,
@@ -48,9 +45,8 @@ import {
   DomainRuleService,
   GenericCrudService,
   GlobalActionService,
+  praxisAuthzObligationInterceptorFn,
   provideGlobalConfig,
-  provideGlobalConfigReady,
-  provideGlobalConfigSeed,
   providePraxisDynamicPageMetadata,
   providePraxisFooterLinksMetadata,
   providePraxisHeroBannerMetadata,
@@ -67,6 +63,7 @@ import { CRUD_AI_CAPABILITIES, providePraxisCrudMetadata } from '@praxisui/crud'
 import {
   providePraxisDialogGlobalActions,
   providePraxisDialogMetadata,
+  providePraxisDialogObligationChallengeHandler,
   providePraxisQuickViewDialogPresenter,
   providePraxisSurfaceGlobalActions,
 } from '@praxisui/dialog';
@@ -79,7 +76,10 @@ import {
 } from '@praxisui/dynamic-form';
 import { providePraxisExpansionMetadata } from '@praxisui/expansion';
 import { providePraxisFilesUploadMetadata } from '@praxisui/files-upload';
-import { LIST_AI_CAPABILITIES, providePraxisListMetadata } from '@praxisui/list';
+import {
+  LIST_AI_CAPABILITIES,
+  providePraxisListMetadata,
+} from '@praxisui/list';
 import { providePraxisMetadataEditorMetadata } from '@praxisui/metadata-editor';
 import {
   PAGE_BUILDER_AGENTIC_AUTHORING_OPTIONS,
@@ -99,7 +99,6 @@ import {
 import { providePraxisStepperMetadata } from '@praxisui/stepper';
 import {
   TABLE_AI_CAPABILITIES,
-  providePraxisFilterMetadata,
   providePraxisTableMetadata,
 } from '@praxisui/table';
 import { providePraxisTabsMetadata } from '@praxisui/tabs';
@@ -227,6 +226,7 @@ export const appConfig: ApplicationConfig = {
         praxisFetchHeadersInterceptor,
         praxisApiCredentialsInterceptor,
         quickstartConfigLocalFallbackInterceptor,
+        praxisAuthzObligationInterceptorFn,
       ]),
     ),
     ...providePraxisDynamicFieldsCore(),
@@ -237,12 +237,8 @@ export const appConfig: ApplicationConfig = {
     // Pilar 3 — Catálogo Completo de 23 Providers de Metadados de Widgets
     providePraxisCrudMetadata(),
     providePraxisTableMetadata(),
-    providePraxisFilterMetadata(),
     providePraxisDynamicFormMetadata(),
     providePraxisFilterFormMetadata(),
-    providePraxisChartsMetadata(),
-    providePraxisAnalyticsPresentationMetadata(),
-    providePraxisMicroVisualizationMetadata(),
     providePraxisListMetadata(),
     providePraxisRichContentMetadata(),
     providePraxisTabsMetadata(),
@@ -262,6 +258,7 @@ export const appConfig: ApplicationConfig = {
 
     // Pilar 2 — Bridges Globais 360°, Drawers e Settings Panel (Zero Custom Surface Openers)
     providePraxisDialogGlobalActions(),
+    providePraxisDialogObligationChallengeHandler(),
     providePraxisQuickViewDialogPresenter(),
     providePraxisQuickViewRichContentRenderer(),
     providePraxisSurfaceGlobalActions(),
@@ -283,8 +280,6 @@ export const appConfig: ApplicationConfig = {
 
     // Pilar 4 — Configurações Globais e Persistência Remota (ApiConfigStorage)
     provideGlobalConfig(GLOBAL_CONFIG_SEED),
-    provideGlobalConfigSeed(GLOBAL_CONFIG_SEED),
-    provideGlobalConfigReady(),
     {
       provide: ASYNC_CONFIG_STORAGE,
       useExisting: ApiConfigStorage,

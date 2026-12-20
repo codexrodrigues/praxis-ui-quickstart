@@ -115,13 +115,125 @@ const API_URL_VALUE: ApiUrlConfig = {
   default: { baseUrl: PRAXIS_API_BASE_URL },
 };
 
+const GOVERNED_CONFIG_SUBPATHS = new Set([
+  'effective-layout',
+  'page-apply',
+  'published-pages',
+  'layouts',
+  'templates',
+  'catalog',
+  'ai',
+]);
+
+interface QuickstartFallbackConfigTarget {
+  pathKey: string | null;
+  searchParams: URLSearchParams;
+}
+
+function parseQuickstartConfigFallbackTarget(
+  urlWithParams: string,
+): QuickstartFallbackConfigTarget | null {
+  try {
+    const parsedUrl = new URL(urlWithParams, 'http://localhost');
+    const normalizedPath = parsedUrl.pathname.replace(/\/+$/, '');
+    const marker = '/praxis/config/ui';
+    const markerIndex = normalizedPath.indexOf(marker);
+    if (markerIndex < 0) {
+      return null;
+    }
+    const afterMarker = normalizedPath.slice(markerIndex + marker.length);
+    if (afterMarker === '') {
+      return { pathKey: null, searchParams: parsedUrl.searchParams };
+    }
+    if (!afterMarker.startsWith('/')) {
+      return null;
+    }
+    const remainder = afterMarker.slice(1);
+    if (!remainder || remainder.includes('/') || GOVERNED_CONFIG_SUBPATHS.has(remainder.toLowerCase())) {
+      return null;
+    }
+    return {
+      pathKey: decodeURIComponent(remainder),
+      searchParams: parsedUrl.searchParams,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function safeLocalStorageGet(key: string): string | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeLocalStorageSet(key: string, value: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, value);
+    }
+  } catch {
+    /* ignore storage quota or privacy mode errors */
+  }
+}
+
+function safeLocalStorageRemove(key: string): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    /* ignore storage access errors */
+  }
+}
+
+function normalizeStrongEtag(etag: unknown, version: unknown): string {
+  if (typeof etag === 'string' && etag.trim()) {
+    const trimmed = etag.trim();
+    if (trimmed.startsWith('W/')) {
+      const inner = trimmed.slice(2).trim();
+      if (inner.startsWith('"') && inner.endsWith('"')) {
+        return inner;
+      }
+      return `"${inner.replace(/^"|"$/g, '')}"`;
+    }
+    if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+      return trimmed;
+    }
+    return `"${trimmed}"`;
+  }
+  const numericVersion =
+    typeof version === 'number' && Number.isFinite(version) ? version : 1;
+  return `"${numericVersion}"`;
+}
+
+function matchesIfNoneMatch(headerValue: string | null, strongEtag: string): boolean {
+  if (!headerValue) {
+    return false;
+  }
+  const trimmed = headerValue.trim();
+  if (trimmed === '*') {
+    return true;
+  }
+  const normalizeTag = (token: string): string => {
+    const candidate = token.trim();
+    return candidate.startsWith('W/') ? candidate.slice(2).trim() : candidate;
+  };
+  return trimmed
+    .split(',')
+    .some((candidate) => normalizeTag(candidate) === normalizeTag(strongEtag));
+}
+
 /**
- * Resilient local fallback for `/praxis/config/ui` when the public Quickstart backend
- * returns 0/401/403/404/502/503/504 for anonymous visitors, preserving the ETag contract
- * expected by `ApiConfigStorage`.
+ * Resilient local fallback for exact `/praxis/config/ui` and single-key UI preference
+ * endpoints when the public Quickstart backend returns 0/401/403/404/502/503/504 for
+ * anonymous visitors, preserving strong ETag, 304, and tenant/user scope semantics.
  */
 export const quickstartConfigLocalFallbackInterceptor: HttpInterceptorFn = (req, next) => {
-  if (!req.url.includes('/praxis/config/ui')) {
+  const target = parseQuickstartConfigFallbackTarget(req.urlWithParams);
+  if (!target) {
     return next(req);
   }
 
@@ -135,76 +247,143 @@ export const quickstartConfigLocalFallbackInterceptor: HttpInterceptorFn = (req,
         return throwError(() => error);
       }
 
-      const tenant = req.headers.get('X-Tenant-ID') || localStorage.getItem('pax.api.tenant') || 'demo';
-      let componentId = 'default';
-      try {
-        const parsedUrl = new URL(req.urlWithParams, 'http://localhost');
-        componentId =
-          parsedUrl.searchParams.get('key') ||
-          parsedUrl.pathname.split('/praxis/config/ui/')[1] ||
-          'default';
-      } catch {
-        componentId = 'default';
-      }
-      const storageKey = `praxis:quickstart-ui-config:${tenant}:${componentId}`;
+      const tenant =
+        req.headers.get('X-Tenant-ID')?.trim() ||
+        req.headers.get('X-Tenant')?.trim() ||
+        safeLocalStorageGet('pax.api.tenant')?.trim() ||
+        'default';
+      const env = req.headers.get('X-Env')?.trim() || 'local';
+      const componentType =
+        target.searchParams.get('componentType')?.trim() || 'default';
+      const componentId =
+        target.searchParams.get('componentId')?.trim() ||
+        target.searchParams.get('key')?.trim() ||
+        target.pathKey ||
+        'default';
+      const explicitScope = target.searchParams.get('scope')?.trim() || '';
+      const allowEmpty = target.searchParams.get('allowEmpty') === 'true';
+      const buildStorageKey = (resolvedScope: string): string =>
+        `praxis:quickstart-ui-config:${tenant}:${env}:${resolvedScope}:${componentType}:${componentId}`;
 
       if (req.method === 'GET') {
-        const raw = localStorage.getItem(storageKey);
-        if (!raw) {
-          return throwError(() => error);
+        const scopesToTry = explicitScope ? [explicitScope] : ['user', 'tenant'];
+        for (const candidateScope of scopesToTry) {
+          const storageKey = buildStorageKey(candidateScope);
+          const raw = safeLocalStorageGet(storageKey);
+          if (!raw) {
+            continue;
+          }
+          try {
+            const parsed = JSON.parse(raw) as {
+              payload: unknown;
+              scope?: string;
+              version?: number;
+              etag?: string;
+              componentType?: string;
+              componentId?: string;
+              environment?: string;
+            };
+            const version =
+              typeof parsed.version === 'number' && Number.isFinite(parsed.version)
+                ? parsed.version
+                : 1;
+            const etag = normalizeStrongEtag(parsed.etag, version);
+            if (matchesIfNoneMatch(req.headers.get('If-None-Match'), etag)) {
+              return throwError(
+                () =>
+                  new HttpErrorResponse({
+                    status: 304,
+                    statusText: 'Not Modified',
+                    url: req.urlWithParams,
+                    headers: new HttpHeaders({ ETag: etag }),
+                  }),
+              );
+            }
+            const record = {
+              ...parsed,
+              componentType: parsed.componentType || componentType,
+              componentId: parsed.componentId || componentId,
+              environment: parsed.environment || env,
+              scope: parsed.scope || candidateScope,
+              version,
+              etag,
+            };
+            return of(
+              new HttpResponse({
+                status: 200,
+                url: req.urlWithParams,
+                headers: new HttpHeaders({ ETag: etag }),
+                body: record,
+              }),
+            );
+          } catch {
+            safeLocalStorageRemove(storageKey);
+          }
         }
-        try {
-          const record = JSON.parse(raw) as {
-            payload: unknown;
-            scope: string;
-            version: number;
-            etag: string;
-          };
-          return of(
-            new HttpResponse({
-              status: 200,
-              url: req.urlWithParams,
-              headers: new HttpHeaders({ ETag: record.etag || `W/"${record.version || 1}"` }),
-              body: record,
-            }),
-          );
-        } catch {
-          return throwError(() => error);
+        if (allowEmpty) {
+          return of(new HttpResponse({ status: 204, url: req.urlWithParams }));
         }
+        return throwError(() => error);
       }
 
       if (req.method === 'PUT' || req.method === 'POST') {
-        const incomingBody =
-          typeof req.body === 'string'
-            ? (JSON.parse(req.body) as Record<string, unknown>)
-            : ((req.body ?? {}) as Record<string, unknown>);
-        const payload =
-          incomingBody && typeof incomingBody === 'object' && 'payload' in incomingBody
-            ? incomingBody['payload']
-            : incomingBody;
-        const record = {
-          payload,
-          scope: 'user',
-          version: 1,
-          etag: 'W/"1"',
-        };
-        try {
-          localStorage.setItem(storageKey, JSON.stringify(record));
-        } catch {
-          /* ignore storage quota errors */
+        let incomingBody: Record<string, unknown> = {};
+        if (typeof req.body === 'string') {
+          try {
+            const parsedBody = JSON.parse(req.body);
+            if (parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody)) {
+              incomingBody = parsedBody as Record<string, unknown>;
+            }
+          } catch {
+            incomingBody = {};
+          }
+        } else if (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) {
+          incomingBody = req.body as Record<string, unknown>;
         }
+        const incomingScope =
+          typeof incomingBody['scope'] === 'string' && incomingBody['scope'].trim()
+            ? incomingBody['scope'].trim()
+            : '';
+        const scope = explicitScope || incomingScope || 'user';
+        const storageKey = buildStorageKey(scope);
+        const payload =
+          'payload' in incomingBody ? incomingBody['payload'] : incomingBody;
+        let nextVersion = 1;
+        const existingRaw = safeLocalStorageGet(storageKey);
+        if (existingRaw) {
+          try {
+            const existing = JSON.parse(existingRaw) as { version?: number };
+            if (typeof existing.version === 'number' && Number.isFinite(existing.version)) {
+              nextVersion = existing.version + 1;
+            }
+          } catch {
+            safeLocalStorageRemove(storageKey);
+            nextVersion = 1;
+          }
+        }
+        const etag = `"${nextVersion}"`;
+        const record = {
+          componentType,
+          componentId,
+          environment: env,
+          payload,
+          scope,
+          version: nextVersion,
+          etag,
+        };
+        safeLocalStorageSet(storageKey, JSON.stringify(record));
         return of(
           new HttpResponse({
             status: 200,
             url: req.urlWithParams,
-            headers: new HttpHeaders({ ETag: record.etag }),
+            headers: new HttpHeaders({ ETag: etag }),
             body: record,
           }),
         );
       }
 
       if (req.method === 'DELETE') {
-        localStorage.removeItem(storageKey);
+        safeLocalStorageRemove(buildStorageKey(explicitScope || 'user'));
         return of(new HttpResponse({ status: 204, url: req.urlWithParams }));
       }
 

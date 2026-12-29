@@ -56,6 +56,7 @@ import {
   providePraxisLoadingDefaults,
   providePraxisRelatedResourceOutletMetadata,
   providePraxisRichTextBlockMetadata,
+  providePraxisRuntimeDiscovery,
   providePraxisUserContextSummaryMetadata,
   withPraxisHttpLoading,
 } from '@praxisui/core';
@@ -85,6 +86,7 @@ import {
   PAGE_BUILDER_AGENTIC_AUTHORING_OPTIONS,
   PAGE_BUILDER_WIDGET_AI_CATALOGS,
   providePageBuilderWidgetAiCatalogs,
+  providePraxisGovernedPages,
   providePraxisPageBuilderMetadata,
 } from '@praxisui/page-builder';
 import {
@@ -456,6 +458,8 @@ export const appConfig: ApplicationConfig = {
     { provide: API_URL, useValue: API_URL_VALUE },
     GenericCrudService,
     GlobalActionService,
+    providePraxisRuntimeDiscovery(),
+    providePraxisGovernedPages(),
 
     // Pilar 4 — Configurações Globais e Persistência Remota (ApiConfigStorage)
     provideGlobalConfig(GLOBAL_CONFIG_SEED),

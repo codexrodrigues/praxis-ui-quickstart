@@ -2,6 +2,7 @@ import { CommonModule } from '@angular/common';
 import {
   ChangeDetectionStrategy,
   Component,
+  type OnInit,
   computed,
   effect,
   inject,
@@ -20,6 +21,7 @@ import {
 } from '@praxisui/core';
 import {
   DynamicPageBuilderComponent,
+  GovernedPagesFacade,
   PraxisPageSaveAsComponent,
   createLocalPageSaveAsAdapter,
   type PageSaveAsAdapter,
@@ -118,6 +120,58 @@ export const DEFAULT_STUDIO_PAGE: WidgetPageDefinition = {
         </div>
       </header>
 
+      <div class="studio-governed-panel" data-testid="studio-governed-pages-panel">
+        <div class="studio-governed-panel__header">
+          <div>
+            <p class="studio-governed-panel__eyebrow">Governed Pages Facade</p>
+            <h2>Corporate lifecycle &amp; capabilities</h2>
+          </div>
+          <button
+            type="button"
+            class="studio-governed-btn"
+            data-testid="studio-refresh-governed-catalog-btn"
+            (click)="refreshGovernedCatalog()"
+          >
+            Refresh governed catalog
+          </button>
+        </div>
+
+        <dl class="studio-governed-meta">
+          <div>
+            <dt>Context key</dt>
+            <dd data-testid="studio-governed-context-key">{{ governedContextKey() }}</dd>
+          </div>
+          <div>
+            <dt>Workflow mode</dt>
+            <dd data-testid="studio-governed-workflow-mode">{{ governedWorkflowMode() }}</dd>
+          </div>
+          <div>
+            <dt>Catalog entries</dt>
+            <dd data-testid="studio-governed-catalog-count">{{ governedCatalogCount() }}</dd>
+          </div>
+          <div>
+            <dt>Nav groups</dt>
+            <dd data-testid="studio-governed-nav-count">{{ governedNavGroupsCount() }}</dd>
+          </div>
+          <div>
+            <dt>Status</dt>
+            <dd data-testid="studio-governed-status">{{ governedStatusLabel() }}</dd>
+          </div>
+        </dl>
+
+        <ul class="studio-capabilities-list" data-testid="studio-governed-capabilities">
+          @for (cap of governedCapabilityChips(); track cap.key) {
+            <li
+              class="studio-capability-chip"
+              [attr.data-capability]="cap.key"
+              [attr.data-enabled]="cap.enabled"
+            >
+              {{ cap.label }}: {{ cap.enabled ? 'enabled' : 'read-only' }}
+            </li>
+          }
+        </ul>
+      </div>
+
       <div class="studio-builder-host">
         <praxis-dynamic-page-builder
           data-testid="quickstart-studio-builder"
@@ -167,18 +221,91 @@ export const DEFAULT_STUDIO_PAGE: WidgetPageDefinition = {
         margin: 0;
         color: var(--qs-example-muted);
       }
+      .studio-governed-panel {
+        border: 1px solid var(--qs-example-panel-border);
+        background: var(--qs-example-panel-bg);
+        padding: 16px;
+        border-radius: 8px;
+        display: grid;
+        gap: 12px;
+      }
+      .studio-governed-panel__header {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+      }
+      .studio-governed-panel__eyebrow {
+        margin: 0 0 4px;
+        color: var(--qs-example-eyebrow);
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        font-size: 0.75rem;
+        font-weight: 700;
+      }
+      .studio-governed-panel h2 {
+        margin: 0;
+        font-size: 1.05rem;
+        color: var(--qs-example-title);
+      }
+      .studio-governed-btn {
+        border: 1px solid var(--qs-example-panel-border);
+        background: transparent;
+        color: var(--qs-example-title);
+        padding: 6px 12px;
+        border-radius: 6px;
+        cursor: pointer;
+        font-size: 0.82rem;
+        font-weight: 600;
+      }
+      .studio-governed-meta {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+        gap: 10px;
+        margin: 0;
+      }
+      .studio-governed-meta dt {
+        font-size: 0.75rem;
+        color: var(--qs-example-muted);
+      }
+      .studio-governed-meta dd {
+        margin: 2px 0 0;
+        font-weight: 700;
+        color: var(--qs-example-title);
+      }
+      .studio-capabilities-list {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+      }
+      .studio-capability-chip {
+        border: 1px solid var(--qs-example-panel-border);
+        border-radius: 999px;
+        padding: 4px 10px;
+        font-size: 0.78rem;
+        color: var(--qs-example-muted);
+      }
+      .studio-capability-chip[data-enabled='true'] {
+        color: var(--qs-example-title);
+        font-weight: 600;
+      }
       .studio-builder-host {
         min-height: 520px;
       }
     `,
   ],
 })
-export class StudioExamplePageComponent {
+export class StudioExamplePageComponent implements OnInit {
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
   private readonly tenantContext = inject(QuickstartTenantContextService);
   private readonly globalConfig = inject(GlobalConfigService, { optional: true });
   private readonly storage = inject<AsyncConfigStorage>(ASYNC_CONFIG_STORAGE, { optional: true });
+  protected readonly governedPages = inject(GovernedPagesFacade, { optional: true });
   protected readonly customization = inject(CustomizationModeService);
   protected readonly builder = viewChild(DynamicPageBuilderComponent);
 
@@ -200,6 +327,62 @@ export class StudioExamplePageComponent {
   protected readonly menuLabel = signal<string>('Custom Pages');
   protected readonly pageIcon = signal<string>('dashboard_customize');
   protected readonly pageDefinition = signal<WidgetPageDefinition>(this.buildInitialPage());
+  protected readonly governedCatalogError = signal<string | null>(null);
+
+  protected readonly governedContextKey = computed(
+    () => this.governedPages?.contextKey() ?? 'unavailable',
+  );
+  protected readonly governedWorkflowMode = computed(() => {
+    const workflow = this.governedPages?.workflowState();
+    if (workflow?.draftWorkspace) {
+      return 'draft';
+    }
+    if (workflow?.publishedSnapshot) {
+      return 'published';
+    }
+    if (this.governedPages?.activePageId()) {
+      return 'active';
+    }
+    return 'idle';
+  });
+  protected readonly governedCatalogCount = computed(
+    () => this.governedPages?.catalogEntries().length ?? 0,
+  );
+  protected readonly governedNavGroupsCount = computed(
+    () => this.governedPages?.navigationGroups().length ?? 0,
+  );
+  protected readonly governedStatusLabel = computed(() => {
+    if (!this.governedPages) {
+      return 'facade-unavailable';
+    }
+    if (this.governedPages.loading()) {
+      return 'loading';
+    }
+    const facadeError = this.governedPages.error();
+    if (facadeError) {
+      return facadeError.code || 'degraded';
+    }
+    const navError = this.governedPages.navigationState().lastError;
+    if (navError) {
+      return navError;
+    }
+    if (this.governedCatalogError()) {
+      return this.governedCatalogError()!;
+    }
+    return this.governedPages.activePageId()
+      ? `active:${this.governedPages.activePageId()}`
+      : 'ready';
+  });
+  protected readonly governedCapabilityChips = computed(() => {
+    const caps = this.governedPages?.capabilities();
+    return [
+      { key: 'author', label: 'Author pages', enabled: caps?.canAuthorPages ?? false },
+      { key: 'submit', label: 'Submit review', enabled: caps?.canSubmitForReview ?? false },
+      { key: 'approve', label: 'Approve releases', enabled: caps?.canApproveReleases ?? false },
+      { key: 'publish', label: 'Publish releases', enabled: caps?.canPublishReleases ?? false },
+      { key: 'nav', label: 'Manage nav', enabled: caps?.canManageNavigationGroups ?? false },
+    ] as const;
+  });
 
   protected readonly pageIdentity = computed<PageIdentity>(() => ({
     appId: 'praxis-ui-quickstart',
@@ -226,6 +409,24 @@ export class StudioExamplePageComponent {
         }
       });
     });
+  }
+
+  ngOnInit(): void {
+    void this.refreshGovernedCatalog();
+  }
+
+  protected async refreshGovernedCatalog(): Promise<void> {
+    if (!this.governedPages) {
+      return;
+    }
+    this.governedCatalogError.set(null);
+    try {
+      await this.governedPages.loadCatalog();
+    } catch (error) {
+      this.governedCatalogError.set(
+        error instanceof Error && error.message ? error.message : 'catalog-unavailable',
+      );
+    }
   }
 
   async persistPageAsNewRoute(request: PageSaveAsRequest): Promise<PageSaveAsResult> {

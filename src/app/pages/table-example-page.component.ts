@@ -1,13 +1,30 @@
 import { CommonModule } from '@angular/common';
-import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  type OnInit,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
 import { RouterLink } from '@angular/router';
 import { MatIconModule } from '@angular/material/icon';
 import {
+  API_URL,
   GlobalActionService,
+  MemoryCacheAdapter,
+  type PraxisAnalyticalDrawerHydrationInput,
+  type PraxisAnalyticalDrawerSchema,
+  type PraxisAnalyticalDrawerTab,
+  PraxisRuntimeDiscoveryService,
   ResourceDiscoveryService,
   type ResourceSurfaceCatalogItem,
   ResourceSurfaceOpenAdapterService,
+  SchemaMetadataClient,
   type SurfaceOpenPayload,
+  hydrateAnalyticalDrawerSchemaFromMetadata,
+  resolvePraxisSchemasFilteredUrl,
 } from '@praxisui/core';
 import { PraxisTable } from '@praxisui/table';
 import { firstValueFrom } from 'rxjs';
@@ -23,6 +40,7 @@ import {
   TABLE_RELATED_SURFACES_CONFIG,
   TABLE_SNIPPET,
 } from '../quickstart-content';
+import { PRAXIS_API_BASE_URL } from '../quickstart-platform-config';
 
 type RelatedSurfaceRowActionEvent = {
   action?: string;
@@ -52,6 +70,125 @@ type RelatedSurfaceRowActionHandler = (row: Record<string, unknown>) => void;
         <article class="panel panel--snippet">
           <h2>Configured snippet</h2>
           <pre><code>{{ snippet }}</code></pre>
+        </article>
+
+        <article class="panel example-stage" data-testid="table-runtime-metadata-stage">
+          <div class="stage-header">
+            <div>
+              <p class="stage-step">Runtime Grounding</p>
+              <h2>Runtime discovery &amp; analytical drawer hydration</h2>
+            </div>
+            <div class="stage-actions">
+              <button
+                type="button"
+                class="meta-action-btn"
+                data-testid="refresh-runtime-discovery-btn"
+                (click)="refreshRuntimeDiscovery()"
+              >
+                Refresh discovery
+              </button>
+              <button
+                type="button"
+                class="meta-action-btn"
+                data-testid="refresh-drawer-hydration-btn"
+                (click)="loadHydratedAnalyticalDrawerPreview()"
+              >
+                Refresh drawer schema
+              </button>
+            </div>
+          </div>
+
+          <div class="metadata-cards-grid">
+            <section class="meta-card" data-testid="table-runtime-discovery-panel">
+              <div class="meta-card__header">
+                <h3>Runtime Discovery</h3>
+                <span class="status-pill" [attr.data-status]="discoveryStatus()">
+                  {{ discoveryStatus() }}
+                </span>
+              </div>
+              <dl class="meta-kv">
+                <div>
+                  <dt>Resources</dt>
+                  <dd data-testid="discovery-resources-count">{{ discoveryResourcesCount() }}</dd>
+                </div>
+                <div>
+                  <dt>Standalone rule sets</dt>
+                  <dd data-testid="discovery-rulesets-count">{{ discoveryRuleSetsCount() }}</dd>
+                </div>
+                <div>
+                  <dt>Inspector targets</dt>
+                  <dd data-testid="discovery-targets-count">{{ discoveryTargetsCount() }}</dd>
+                </div>
+                @if (discoveryDigest()) {
+                  <div>
+                    <dt>Catalog digest</dt>
+                    <dd data-testid="discovery-digest">{{ discoveryDigest() }}</dd>
+                  </div>
+                }
+              </dl>
+              @if (discoveredResource(); as resource) {
+                <p class="meta-detail" data-testid="discovery-matched-resource">
+                  Matched <strong>{{ resource.resourceKey }}</strong> ({{ resource.title }}):
+                  {{ resource.surfaces.length }} surfaces · {{ resource.actions.length }} actions ·
+                  {{ resource.ruleSetBindings.length }} rule bindings
+                </p>
+              } @else if (discoveryLastError()) {
+                <p class="meta-detail meta-detail--muted" data-testid="discovery-error">
+                  Discovery state: {{ discoveryLastError() }}
+                </p>
+              } @else {
+                <p class="meta-detail meta-detail--muted">
+                  Consumes <code>/api/praxis/runtime/discovery</code> with ETag/304 and fail-closed access handling.
+                </p>
+              }
+            </section>
+
+            <section class="meta-card" data-testid="table-hydrated-drawer-preview">
+              <div class="meta-card__header">
+                <h3>Hydrated Analytical Drawer</h3>
+                <span
+                  class="status-pill"
+                  [attr.data-status]="hydratedDrawerLoading() ? 'loading' : hydratedDrawerError() ? 'degraded' : hydratedDrawerSchema() ? 'ready' : 'idle'"
+                >
+                  {{ hydratedDrawerLoading() ? 'loading' : hydratedDrawerError() ? 'unavailable' : hydratedDrawerSchema() ? 'hydrated' : 'idle' }}
+                </span>
+              </div>
+              @if (hydratedDrawerSchema(); as drawerSchema) {
+                <div class="drawer-summary" data-testid="hydrated-drawer-summary">
+                  <p class="meta-detail">
+                    <strong>{{ drawerSchema.classificationPill || 'Analytical Dossier' }}</strong>
+                    @if (drawerSchema.titleExpr) {
+                      · Title expr: <code>{{ drawerSchema.titleExpr }}</code>
+                    }
+                    @if (drawerSchema.subtitleExpr) {
+                      · Subtitle expr: <code>{{ drawerSchema.subtitleExpr }}</code>
+                    }
+                  </p>
+                  @if (hydratedDrawerCalcMemoryTitle(); as calcTitle) {
+                    <p class="meta-detail" data-testid="hydrated-drawer-calc-memory">
+                      Calculation memory: <strong>{{ calcTitle }}</strong>
+                    </p>
+                  }
+                  <ul class="drawer-tabs-list" data-testid="hydrated-drawer-tabs">
+                    @for (tab of hydratedDrawerTabs(); track tab.id) {
+                      <li class="drawer-tab-chip" data-testid="hydrated-drawer-tab">
+                        <span class="drawer-tab-chip__label">{{ tab.label }}</span>
+                        <span class="drawer-tab-chip__meta">{{ describeDrawerTabContent(tab) }}</span>
+                      </li>
+                    }
+                  </ul>
+                </div>
+              } @else if (hydratedDrawerError()) {
+                <p class="meta-detail meta-detail--muted" data-testid="hydrated-drawer-error">
+                  {{ hydratedDrawerError() }}
+                </p>
+              } @else {
+                <p class="meta-detail meta-detail--muted">
+                  Hydrates <code>PraxisAnalyticalDrawerSchema</code> directly from <code>/schemas/filtered</code>.
+                </p>
+              }
+            </section>
+          </div>
         </article>
 
         <article class="panel example-stage">
@@ -141,6 +278,23 @@ type RelatedSurfaceRowActionHandler = (row: Record<string, unknown>) => void;
     .panel--snippet { width:100%; }
     .example-stage { display:grid; gap:14px; }
     .stage-header { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; }
+    .stage-actions { display:flex; flex-wrap:wrap; gap:8px; }
+    .meta-action-btn { border:1px solid var(--qs-example-panel-border); background:transparent; color:var(--qs-example-title); padding:6px 12px; border-radius:6px; cursor:pointer; font-size:.82rem; font-weight:600; }
+    .metadata-cards-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:14px; }
+    .meta-card { border:1px dashed var(--qs-example-divider); border-radius:8px; padding:14px; display:grid; gap:10px; align-content:start; }
+    .meta-card__header { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+    .meta-card__header h3 { margin:0; font-size:1rem; color:var(--qs-example-title); }
+    .status-pill { font-size:.75rem; font-weight:700; text-transform:uppercase; padding:2px 8px; border-radius:999px; border:1px solid var(--qs-example-panel-border); }
+    .meta-kv { display:grid; grid-template-columns:repeat(auto-fit, minmax(110px, 1fr)); gap:8px; margin:0; }
+    .meta-kv dt { font-size:.75rem; color:var(--qs-example-muted); }
+    .meta-kv dd { margin:2px 0 0; font-weight:700; color:var(--qs-example-title); }
+    .meta-detail { margin:0; font-size:.88rem; color:var(--qs-example-title); line-height:1.45; }
+    .meta-detail--muted { color:var(--qs-example-muted); }
+    .drawer-summary { display:grid; gap:8px; }
+    .drawer-tabs-list { list-style:none; margin:0; padding:0; display:flex; flex-wrap:wrap; gap:8px; }
+    .drawer-tab-chip { border:1px solid var(--qs-example-panel-border); border-radius:6px; padding:6px 10px; display:grid; gap:2px; font-size:.82rem; }
+    .drawer-tab-chip__label { font-weight:600; color:var(--qs-example-title); }
+    .drawer-tab-chip__meta { font-size:.75rem; color:var(--qs-example-muted); }
     .stage-step { margin:0 0 4px; color:var(--qs-example-eyebrow); text-transform:uppercase; letter-spacing:.08em; font-size:.78rem; font-weight:700; }
     .stage-copy { margin:0; color:var(--qs-example-muted); max-width:820px; line-height:1.55; }
     pre { margin:12px 0 0; padding:16px; overflow:auto; background:var(--qs-example-code-bg); color:var(--qs-example-code-text); }
@@ -157,11 +311,18 @@ type RelatedSurfaceRowActionHandler = (row: Record<string, unknown>) => void;
     }
   `],
 })
-export class TableExamplePageComponent {
+export class TableExamplePageComponent implements OnInit {
   private readonly customizationMode = inject(CustomizationModeService);
   private readonly globalActions = inject(GlobalActionService);
   private readonly discovery = inject(ResourceDiscoveryService);
+  private readonly runtimeDiscovery = inject(PraxisRuntimeDiscoveryService);
+  private readonly schemaMetadataClient =
+    inject(SchemaMetadataClient, { optional: true }) ??
+    new SchemaMetadataClient(new MemoryCacheAdapter());
+  private readonly apiUrl = inject(API_URL, { optional: true });
+  private readonly destroyRef = inject(DestroyRef);
   private readonly surfaceAdapter = inject(ResourceSurfaceOpenAdapterService);
+  private schemaAbortController: AbortController | null = null;
   private readonly relatedSurfaceRowActionHandlers: Record<string, RelatedSurfaceRowActionHandler> = {
     'hero-profile': (row) => this.openHeroProfileSurface(row),
     'payroll-history': (row) => this.openPayrollHistorySurface(row),
@@ -176,6 +337,132 @@ export class TableExamplePageComponent {
   protected readonly tableFiltersConfig = TABLE_DYNAMIC_FILTERS_CONFIG;
   protected readonly tableActionsConfig = TABLE_RELATED_SURFACES_CONFIG;
   protected readonly customizationEnabled = this.customizationMode.customizationEnabled;
+
+  protected readonly discoveryDigest = this.runtimeDiscovery.catalogDigest;
+  protected readonly discoveryLastError = this.runtimeDiscovery.lastError;
+  protected readonly discoveryResourcesCount = computed(
+    () => this.runtimeDiscovery.resources().length,
+  );
+  protected readonly discoveryRuleSetsCount = computed(
+    () => this.runtimeDiscovery.standaloneRuleSets().length,
+  );
+  protected readonly discoveryTargetsCount = computed(
+    () => this.runtimeDiscovery.decisionInspectorTargets().length,
+  );
+  protected readonly discoveredResource = computed(
+    () => this.runtimeDiscovery.findResourceByPath(this.resourcePath) ?? null,
+  );
+  protected readonly discoveryStatus = computed<'loading' | 'degraded' | 'ready' | 'idle'>(() => {
+    if (this.runtimeDiscovery.loading()) {
+      return 'loading';
+    }
+    if (this.runtimeDiscovery.degraded()) {
+      return 'degraded';
+    }
+    if (this.runtimeDiscovery.catalog() !== null) {
+      return 'ready';
+    }
+    return 'idle';
+  });
+
+  protected readonly hydratedDrawerLoading = signal<boolean>(false);
+  protected readonly hydratedDrawerError = signal<string | null>(null);
+  protected readonly hydratedDrawerSchema = signal<PraxisAnalyticalDrawerSchema | null>(null);
+  protected readonly hydratedDrawerTabs = computed(
+    () => this.hydratedDrawerSchema()?.tabs ?? [],
+  );
+  protected readonly hydratedDrawerCalcMemoryTitle = computed(() => {
+    const calcMemory = this.hydratedDrawerSchema()?.calculationMemory;
+    if (
+      calcMemory &&
+      !Array.isArray(calcMemory) &&
+      typeof calcMemory === 'object' &&
+      typeof calcMemory.title === 'string'
+    ) {
+      return calcMemory.title;
+    }
+    return null;
+  });
+
+  constructor() {
+    this.destroyRef.onDestroy(() => {
+      this.schemaAbortController?.abort();
+      this.schemaAbortController = null;
+    });
+  }
+
+  ngOnInit(): void {
+    void this.runtimeDiscovery.ensureLoaded();
+    void this.loadHydratedAnalyticalDrawerPreview();
+  }
+
+  protected refreshRuntimeDiscovery(): void {
+    void this.runtimeDiscovery.load({ forceRefresh: true });
+  }
+
+  protected async loadHydratedAnalyticalDrawerPreview(): Promise<void> {
+    this.schemaAbortController?.abort();
+    const controller = new AbortController();
+    this.schemaAbortController = controller;
+    this.hydratedDrawerLoading.set(true);
+    this.hydratedDrawerError.set(null);
+
+    try {
+      const baseUrl = this.apiUrl?.['default']?.baseUrl || PRAXIS_API_BASE_URL;
+      const resolved = resolvePraxisSchemasFilteredUrl(baseUrl, this.resourcePath, {
+        suffix: 'filter',
+        operation: 'post',
+        schemaType: 'response',
+      });
+      const entry = await this.schemaMetadataClient.getSchema({
+        baseUrl: resolved.schemasBaseUrl,
+        path: resolved.schemaPathParam,
+        operation: 'post',
+        schemaType: 'response',
+        includeInternalSchemas: false,
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) {
+        return;
+      }
+      const hydrated = hydrateAnalyticalDrawerSchemaFromMetadata(
+        (entry?.schema ?? null) as PraxisAnalyticalDrawerHydrationInput | null,
+      );
+      this.hydratedDrawerSchema.set(hydrated);
+    } catch (error) {
+      if ((error as { name?: string } | null)?.name === 'AbortError' || controller.signal.aborted) {
+        return;
+      }
+      this.hydratedDrawerSchema.set(null);
+      this.hydratedDrawerError.set(
+        error instanceof Error && error.message
+          ? error.message
+          : 'Unable to hydrate analytical drawer schema from metadata.',
+      );
+    } finally {
+      if (this.schemaAbortController === controller) {
+        this.hydratedDrawerLoading.set(false);
+      }
+    }
+  }
+
+  protected describeDrawerTabContent(tab: PraxisAnalyticalDrawerTab): string {
+    const content = tab.content;
+    if (Array.isArray(content)) {
+      return `${content.length} fields`;
+    }
+    if (
+      content &&
+      typeof content === 'object' &&
+      'type' in content &&
+      content.type === 'cardGrid' &&
+      'cards' in content &&
+      Array.isArray(content.cards)
+    ) {
+      return `${content.cards.length} summary cards`;
+    }
+    return tab.id;
+  }
 
   protected onRelatedSurfaceRowAction(event: RelatedSurfaceRowActionEvent): void {
     const handler = event.action ? this.relatedSurfaceRowActionHandlers[event.action] : undefined;

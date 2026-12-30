@@ -4,6 +4,7 @@ import {
 } from '@praxisui/ai';
 import {
   ApplicationConfig,
+  InjectionToken,
   importProvidersFrom,
   inject,
   provideBrowserGlobalErrorListeners,
@@ -28,7 +29,6 @@ import {
   withInterceptors,
 } from '@angular/common/http';
 import { MatDialogModule } from '@angular/material/dialog';
-import { provideAnimations } from '@angular/platform-browser/animations';
 import { provideRouter } from '@angular/router';
 import { catchError, of, throwError } from 'rxjs';
 import {
@@ -43,8 +43,12 @@ import {
   ASYNC_CONFIG_STORAGE,
   ApiConfigStorage,
   DomainRuleService,
+  EnterpriseRuntimeContextService,
   GenericCrudService,
   GlobalActionService,
+  MemoryCacheAdapter,
+  SCHEMA_METADATA_CLIENT_OPTIONS,
+  SchemaMetadataClient,
   praxisAuthzObligationInterceptorFn,
   provideGlobalConfig,
   providePraxisDynamicPageMetadata,
@@ -116,6 +120,23 @@ import { SiteAnalyticsService } from './site-analytics.service';
 const API_URL_VALUE: ApiUrlConfig = {
   default: { baseUrl: PRAXIS_API_BASE_URL },
 };
+
+export const QUICKSTART_DEMO_CONFIG_FALLBACK_ENABLED = new InjectionToken<boolean>(
+  'QUICKSTART_DEMO_CONFIG_FALLBACK_ENABLED',
+  { factory: () => false },
+);
+
+export function buildQuickstartTenantHeaders(): Record<string, string> {
+  const tenant =
+    typeof localStorage !== 'undefined'
+      ? localStorage.getItem('pax.api.tenant') || 'demo'
+      : 'demo';
+  return {
+    'X-Tenant-ID': tenant,
+    'X-Tenant': tenant,
+    'X-Env': 'local',
+  };
+}
 
 const GOVERNED_CONFIG_SUBPATHS = new Set([
   'effective-layout',
@@ -234,6 +255,26 @@ function matchesIfNoneMatch(headerValue: string | null, strongEtag: string): boo
  * anonymous visitors, preserving strong ETag, 304, and tenant/user scope semantics.
  */
 export const quickstartConfigLocalFallbackInterceptor: HttpInterceptorFn = (req, next) => {
+  const demoFallbackEnabled =
+    inject(QUICKSTART_DEMO_CONFIG_FALLBACK_ENABLED, { optional: true }) === true;
+  const runtimeContext = inject(EnterpriseRuntimeContextService, { optional: true });
+  const hasServerPrincipal =
+    runtimeContext?.snapshot?.user?.resolvedFromServerPrincipal === true;
+  const lifecycle = runtimeContext?.lifecycleState?.();
+  const isUncertainOrFailedContext =
+    lifecycle === 'loading' || lifecycle === 'switching' || lifecycle === 'error';
+  const hasCorporateRequestHeaders =
+    req.headers.has('Authorization') || req.headers.has('X-Praxis-Context-Version');
+
+  if (
+    !demoFallbackEnabled ||
+    hasServerPrincipal ||
+    isUncertainOrFailedContext ||
+    hasCorporateRequestHeaders
+  ) {
+    return next(req);
+  }
+
   const target = parseQuickstartConfigFallbackTarget(req.urlWithParams);
   if (!target) {
     return next(req);
@@ -397,9 +438,9 @@ export const quickstartConfigLocalFallbackInterceptor: HttpInterceptorFn = (req,
 export const appConfig: ApplicationConfig = {
   providers: [
     { provide: PRAXIS_ASSISTANT_VOICE_INPUT_MODE, useValue: 'governed-transcription' },
+    { provide: QUICKSTART_DEMO_CONFIG_FALLBACK_ENABLED, useValue: true },
     provideBrowserGlobalErrorListeners(),
     provideZoneChangeDetection({ eventCoalescing: true }),
-    provideAnimations(),
     provideRouter(routes),
     provideHttpClient(
       withPraxisHttpLoading(),
@@ -456,6 +497,14 @@ export const appConfig: ApplicationConfig = {
 
     importProvidersFrom(MatDialogModule),
     { provide: API_URL, useValue: API_URL_VALUE },
+    {
+      provide: SchemaMetadataClient,
+      useFactory: () =>
+        new SchemaMetadataClient(
+          new MemoryCacheAdapter(),
+          inject(SCHEMA_METADATA_CLIENT_OPTIONS, { optional: true }) ?? undefined,
+        ),
+    },
     GenericCrudService,
     GlobalActionService,
     providePraxisRuntimeDiscovery(),
@@ -472,17 +521,7 @@ export const appConfig: ApplicationConfig = {
       useValue: {
         baseUrl: `${PRAXIS_API_BASE_URL}/praxis/config/ui`,
         errorPolicy: 'fail',
-        headersFactory: () => {
-          const tenant =
-            typeof localStorage !== 'undefined'
-              ? localStorage.getItem('pax.api.tenant') || 'demo'
-              : 'demo';
-          return {
-            'X-Tenant-ID': tenant,
-            'X-Tenant': tenant,
-            'X-Env': 'local',
-          };
-        },
+        headersFactory: buildQuickstartTenantHeaders,
       } satisfies ApiConfigStorageOptions,
     },
 
@@ -500,17 +539,7 @@ export const appConfig: ApplicationConfig = {
     {
       provide: AI_BACKEND_STORAGE_OPTIONS,
       useValue: {
-        headersFactory: () => {
-          const tenant =
-            typeof localStorage !== 'undefined'
-              ? localStorage.getItem('pax.api.tenant') || 'demo'
-              : 'demo';
-          return {
-            'X-Tenant-ID': tenant,
-            'X-Tenant': tenant,
-            'X-Env': 'local',
-          };
-        },
+        headersFactory: buildQuickstartTenantHeaders,
       },
     },
     {
@@ -525,17 +554,7 @@ export const appConfig: ApplicationConfig = {
                   domainRules.intake(request, options),
               }
             : {}),
-          headersFactory: () => {
-            const tenant =
-              typeof localStorage !== 'undefined'
-                ? localStorage.getItem('pax.api.tenant') || 'demo'
-                : 'demo';
-            return {
-              'X-Tenant-ID': tenant,
-              'X-Tenant': tenant,
-              'X-Env': 'local',
-            };
-          },
+          headersFactory: buildQuickstartTenantHeaders,
         };
       },
     },

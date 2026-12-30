@@ -989,15 +989,11 @@ describe('GovernedPagesFacade Integration Proof (Wave 3D.2 · Slice 3)', () => {
     }
     expect(corporateCopy.pageId).toBe(PAGE_COPY);
     expect(corporateCopy.routePath).toBe(`/pages/${PAGE_COPY}`);
-    expect(facade.workflowState().pageId).toBe(PAGE_COPY);
-
-    // saveAs() from read-only mode leaves activeModeSignal in 'readonly' until the copy draft is opened
-    await facade.openPage(PAGE_COPY, {
-      draftId: 'draftId' in corporateCopy ? corporateCopy.draftId : undefined,
-    });
     expect(facade.activePageId()).toBe(PAGE_COPY);
     expect(facade.activePage()?.config.presentation.title).toBe('Workforce Directory Copy');
     expect(facade.dirty()).toBeFalse();
+    expect(facade.workflowState().pageId).toBe(PAGE_COPY);
+    expect(facade.previewDefinition()).toBeTruthy();
 
     const localCopyRequest: PageSaveAsRequest = {
       creationKey: 'local-copy-workforce',

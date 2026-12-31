@@ -442,11 +442,29 @@ describe('PraxisRuntimeDiscoveryService & PraxisDecisionInspectorService Integra
   it('fails closed on 401 and 403 even when staticSupplement is configured, never leaking supplement data', async () => {
     const supplement = createStaticSupplement();
     const { discovery, inspector, httpTesting: http } = setupTestBed({
-      discoveryConfigOverride: { staticSupplement: supplement },
+      discoveryConfigOverride: {
+        staticSupplement: supplement,
+        staticSupplementStrategy: 'merge',
+      },
     });
 
-    // Before denial, supplement is visible; after 401 it must be completely suppressed
+    // Prior to load(), catalog remains null while state is idle even when merge is configured
+    expect(discovery.state()).toBe('idle');
+    expect(discovery.source()).toBe('none');
+    expect(discovery.catalog()).toBeNull();
+    expect(discovery.resources()).toEqual([]);
+
+    // Exercise fallback load first so supplement is visibly active, then verify 401 suppresses it
+    const fallback503 = discovery.load();
+    http.expectOne(DISCOVERY_ENDPOINT).flush(
+      { message: 'Unavailable' },
+      { status: 503, statusText: 'Service Unavailable' },
+    );
+    await fallback503;
+    expect(discovery.state()).toBe('degraded');
+    expect(discovery.source()).toBe('supplement');
     expect(discovery.resources().length).toBe(2);
+    expect(discovery.resources().map((r) => r.resourceKey)).toContain('payroll.cost-centers');
 
     const load401 = discovery.load();
     http.expectOne(DISCOVERY_ENDPOINT).flush(
@@ -455,6 +473,8 @@ describe('PraxisRuntimeDiscoveryService & PraxisDecisionInspectorService Integra
     );
 
     expect(await load401).toBeNull();
+    expect(discovery.state()).toBe('denied');
+    expect(discovery.source()).toBe('none');
     expect(discovery.catalog()).toBeNull();
     expect(discovery.etag()).toBeNull();
     expect(discovery.resources()).toEqual([]);
@@ -472,6 +492,8 @@ describe('PraxisRuntimeDiscoveryService & PraxisDecisionInspectorService Integra
       headers: { ETag: '"digest-1"' },
     });
     await warm200;
+    expect(discovery.state()).toBe('ready');
+    expect(discovery.source()).toBe('remote');
     expect(discovery.resources().map((r) => r.resourceKey)).toContain('payroll.cost-centers');
 
     const load403 = discovery.load();
@@ -481,11 +503,117 @@ describe('PraxisRuntimeDiscoveryService & PraxisDecisionInspectorService Integra
     );
 
     expect(await load403).toBeNull();
+    expect(discovery.state()).toBe('denied');
+    expect(discovery.source()).toBe('none');
     expect(discovery.catalog()).toBeNull();
     expect(discovery.etag()).toBeNull();
     expect(discovery.resources()).toEqual([]);
     expect(discovery.standaloneRuleSets()).toEqual([]);
     expect(discovery.decisionInspectorTargets()).toEqual([]);
+    expect(inspector.getDiscoveredTargets()).toEqual([]);
+    expect(discovery.degraded()).toBeTrue();
+    expect(discovery.lastError()).toBe('DISCOVERY_ACCESS_DENIED');
+  });
+
+  it('defaults staticSupplementStrategy to fallback-only (idle -> [], 200 -> remote-only, 404/503 -> supplement, 401/403 -> suppressed)', async () => {
+    const supplement = createStaticSupplement();
+    const { discovery, inspector, httpTesting: http } = setupTestBed({
+      discoveryConfigOverride: { staticSupplement: supplement },
+    });
+
+    expect(discovery.state()).toBe('idle');
+    expect(discovery.source()).toBe('none');
+    expect(discovery.catalog()).toBeNull();
+    expect(discovery.resources()).toEqual([]);
+
+    // 200 OK -> remote-only (supplement entries are NOT merged)
+    const load200 = discovery.load();
+    http.expectOne(DISCOVERY_ENDPOINT).flush(createSampleDiscoveryResponse(), {
+      status: 200,
+      statusText: 'OK',
+      headers: { ETag: '"digest-1"' },
+    });
+    await load200;
+    expect(discovery.state()).toBe('ready');
+    expect(discovery.source()).toBe('remote');
+    expect(discovery.degraded()).toBeFalse();
+    expect(discovery.resources().map((r) => r.resourceKey)).toEqual([
+      'workforce.employees',
+      'organization.departments',
+    ]);
+    expect(discovery.resources().map((r) => r.resourceKey)).not.toContain('payroll.cost-centers');
+    expect(discovery.standaloneRuleSets().map((rs) => rs.ruleSetKey)).toEqual([
+      'workforce.overtime-cap',
+    ]);
+
+    // 404 Not Found -> degrades onto supplement
+    const load404 = discovery.load();
+    http.expectOne(DISCOVERY_ENDPOINT).flush(
+      { message: 'Not found' },
+      { status: 404, statusText: 'Not Found' },
+    );
+    expect(await load404).not.toBeNull();
+    expect(discovery.state()).toBe('degraded');
+    expect(discovery.source()).toBe('supplement');
+    expect(discovery.degraded()).toBeTrue();
+    expect(discovery.lastError()).toBe('DISCOVERY_NOT_FOUND');
+    expect(discovery.resources().map((r) => r.resourceKey)).toEqual([
+      'payroll.cost-centers',
+      'workforce.employees',
+    ]);
+
+    // 503 Service Unavailable -> degrades onto supplement
+    const load503 = discovery.load();
+    http.expectOne(DISCOVERY_ENDPOINT).flush(
+      { message: 'Unavailable' },
+      { status: 503, statusText: 'Service Unavailable' },
+    );
+    expect(await load503).not.toBeNull();
+    expect(discovery.state()).toBe('degraded');
+    expect(discovery.source()).toBe('supplement');
+    expect(discovery.degraded()).toBeTrue();
+    expect(discovery.lastError()).toBe('DISCOVERY_UNAVAILABLE');
+    expect(discovery.resources().map((r) => r.resourceKey)).toEqual([
+      'payroll.cost-centers',
+      'workforce.employees',
+    ]);
+
+    // 401 Unauthorized -> suppressed fail-closed
+    const load401 = discovery.load();
+    http.expectOne(DISCOVERY_ENDPOINT).flush(
+      { message: 'Session required' },
+      { status: 401, statusText: 'Unauthorized' },
+    );
+    expect(await load401).toBeNull();
+    expect(discovery.state()).toBe('denied');
+    expect(discovery.source()).toBe('none');
+    expect(discovery.catalog()).toBeNull();
+    expect(discovery.resources()).toEqual([]);
+    expect(inspector.getDiscoveredTargets()).toEqual([]);
+    expect(discovery.degraded()).toBeTrue();
+    expect(discovery.lastError()).toBe('SESSION_REQUIRED');
+
+    // Re-warm with 200 OK, then 403 Forbidden -> suppressed fail-closed
+    const rewarm200 = discovery.load();
+    http.expectOne(DISCOVERY_ENDPOINT).flush(createSampleDiscoveryResponse(), {
+      status: 200,
+      statusText: 'OK',
+      headers: { ETag: '"digest-1"' },
+    });
+    await rewarm200;
+    expect(discovery.state()).toBe('ready');
+    expect(discovery.source()).toBe('remote');
+
+    const load403 = discovery.load();
+    http.expectOne(DISCOVERY_ENDPOINT).flush(
+      { message: 'Access denied' },
+      { status: 403, statusText: 'Forbidden' },
+    );
+    expect(await load403).toBeNull();
+    expect(discovery.state()).toBe('denied');
+    expect(discovery.source()).toBe('none');
+    expect(discovery.catalog()).toBeNull();
+    expect(discovery.resources()).toEqual([]);
     expect(inspector.getDiscoveredTargets()).toEqual([]);
     expect(discovery.degraded()).toBeTrue();
     expect(discovery.lastError()).toBe('DISCOVERY_ACCESS_DENIED');
